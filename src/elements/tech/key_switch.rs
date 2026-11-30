@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use lotus_extra::vehicle::CockpitSide;
-use lotus_script::message::{message_type, send_message, Message, MessageTarget};
+use lotus_script::message::{Message, MessageTarget, message_type, send_message};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{
@@ -114,8 +114,9 @@ impl KeyDepot {
 
 //---------------------------------------
 
+#[derive(Debug)]
 pub struct RemoteKeyManager {
-    key_inventory: String,
+    pub key_inventory: String,
 
     last_state: bool,
 }
@@ -800,10 +801,6 @@ impl KeySwitch {
     /// // Returns actual position only if key is inserted
     /// ```
     pub fn value(&self, allowed: bool) -> i32 {
-        if allowed {
-            self.value
-        } else {
-            0
-        }
+        if allowed { self.value } else { 0 }
     }
 }

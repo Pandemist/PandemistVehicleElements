@@ -796,3 +796,95 @@ impl VolumeSoundWithStartAndEnd {
         self.snd.tick(trigger);
     }
 }
+
+//=========================================================================
+
+/// A complex sound controller with start and loop with fadeout.
+///
+/// This struct manages three separate sounds: a start sound (played once when
+/// triggered), a loop sound (played continuously while active), and fades out
+/// when deactivated. This creates rich, multi-layered audio experiences.
+///
+/// # Examples
+///
+/// ```rust
+/// use sound::SoundWithStartAndFadeout;
+///
+/// let mut complex_sound = SoundWithStartAndFadeout::new(
+///     "machine_startup",    // Start sound
+///     "machine_running",    // Loop sound
+///     1.0,                  // Fadeout time
+/// );
+///
+/// // In your game loop:
+/// complex_sound.tick(machine_active); // Manages all three sounds
+/// ```
+pub struct SoundWithStartAndFadeout {
+    /// Previous trigger state for detecting changes
+    trigger_last: bool,
+    /// Start sound controller
+    snd_start: Sound,
+    /// Loop sound controller
+    snd: SoundWithVol,
+}
+
+impl SoundWithStartAndFadeout {
+    /// Creates a new SoundWithStartAndFadeout controller.
+    ///
+    /// # Arguments
+    ///
+    /// * `snd_start_name` - Variable name for the start sound
+    /// * `snd_name` - Variable name for the loop sound
+    /// * `fadeout` - Time the loop sounds to fade out
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use sound::SoundWithStartAndFadeout;
+    /// let sound = SoundWithStartAndFadeout::new(
+    ///     "start_sound",
+    ///     "loop_sound",
+    ///     1.0,
+    /// );
+    /// ```
+    pub fn new(snd_start_name: Option<&str>, snd_name: Option<&str>, fadeout: f32) -> Self {
+        Self {
+            trigger_last: false,
+            snd_start: Sound::new_simple(snd_start_name),
+            snd: SoundWithVol::new(snd_name.unwrap_or_default(), 100.0, fadeout),
+        }
+    }
+
+    /// Updates all sound states based on the trigger.
+    ///
+    /// It manages the complex interactions between the start, loop, and a fadeout
+    /// sounds based on trigger state changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `trigger` - Current trigger state
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use sound::SoundWithStartAndFadeout;
+    /// let mut sound = SoundWithStartAndFadeout::new(
+    ///     "start_sound",
+    ///     "loop_sound",
+    ///     "end_sound"
+    /// );
+    ///
+    /// // In your game loop:
+    /// sound.tick(player_casting_spell); // Manages all sound phases
+    /// ```
+    pub fn tick(&mut self, trigger: bool) {
+        if self.trigger_last != trigger {
+            if trigger {
+                self.snd_start.start();
+            }
+
+            self.trigger_last = trigger;
+        }
+        self.snd.tick(trigger);
+    }
+}

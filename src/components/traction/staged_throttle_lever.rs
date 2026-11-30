@@ -249,15 +249,12 @@ impl StagedThrottleLever {
         }
 
         // Action
-        let local_max_snappoint = self
+        let (local_min_snappoint, local_max_snappoint) = self
             .constraints
             .get(&constrain_level)
-            .map_or(self.max_snappoint, |&(first, _)| first);
-
-        let local_min_snappoint = self
-            .constraints
-            .get(&constrain_level)
-            .map_or(self.min_snappoint, |&(_, last)| last);
+            .map_or((self.min_snappoint, self.max_snappoint), |&(min, max)| {
+                (min, max)
+            });
 
         if self.pause_timer > 0.0 {
             self.pause_timer -= delta();
@@ -271,8 +268,15 @@ impl StagedThrottleLever {
             && (matches!(self.move_type, MovementMode::Down | MovementMode::Up))
             || matches!(self.move_type, MovementMode::None | MovementMode::Min)
         {
-            self.moving_pos = (self.moving_pos + self.move_speed * delta())
-                .clamp((self.min_snappoint) as f32, (self.max_snappoint) as f32);
+            let next_pos = self.moving_pos + self.move_speed * delta();
+
+            self.moving_pos = if self.move_speed > 0.0 {
+                next_pos.min(local_max_snappoint as f32)
+            } else if self.move_speed < 0.0 {
+                next_pos.max(local_min_snappoint as f32)
+            } else {
+                self.moving_pos
+            };
 
             if ((self.move_speed > 0.0) && (self.moving_pos >= (self.snappoint_target as f32)))
                 || ((self.move_speed < 0.0) && (self.moving_pos <= (self.snappoint_target as f32)))
@@ -305,9 +309,9 @@ impl StagedThrottleLever {
 
     fn get_pos_from_snappoint(&self, value: f32) -> f32 {
         if value > 0.0 {
-            value / self.max_snappoint as f32
+            value.abs() / self.max_snappoint.abs() as f32
         } else if value < 0.0 {
-            value.abs() / self.min_snappoint as f32
+            -value.abs() / self.min_snappoint.abs() as f32
         } else {
             0.0
         }

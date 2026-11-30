@@ -79,3 +79,8 @@ pub fn trafficlight_phase_is_user() -> bool {
         false
     }
 }
+
+//#[must_use]
+//pub fn trafficlight_request() -> TrafficLightPhase {
+//    get_var::<bool>("trafficlight_request").unwrap_or_default()
+//}

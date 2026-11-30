@@ -106,11 +106,7 @@ impl DoorTarget {
     }
 
     pub fn and(self, and: bool) -> Self {
-        if and {
-            self
-        } else {
-            DoorTarget::Close
-        }
+        if and { self } else { DoorTarget::Close }
     }
 
     /// Merges two door targets according to priority rules.

@@ -66,7 +66,8 @@
 
 use std::collections::HashMap;
 
-use lotus_extra::vehicle::CockpitSide;
+use lotus_extra::{math::PiecewiseLinearFunction, vehicle::CockpitSide};
+use lotus_script::time::delta;
 
 use crate::api::{animation::Animation, key_event::KeyEvent, sound::Sound};
 
@@ -392,6 +393,19 @@ impl Switch {
 // StepSwitch
 //=================================================================
 
+/// Maps a position (value space) to an animation position.
+///
+/// Without any mapping points the position is used unchanged. Otherwise the
+/// mapping is interpolated linearly between its points; outside of the
+/// defined range the value of the nearest end point is used.
+fn map_anim_pos(mapping: &PiecewiseLinearFunction, pos: f32) -> f32 {
+    if mapping.is_empty() {
+        pos
+    } else {
+        mapping.get_value_or_default(pos)
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum SwitchSoundDirection {
     Plus,
@@ -407,6 +421,8 @@ pub enum SwitchEventAction {
     Minus,
     /// Set the switch to a specific position
     Set(i32),
+    /// Set the movement target to a specific position, the switch will move
+    Target(i32),
 }
 
 /// Builder for creating a [`StepSwitch`] with customizable configuration.
@@ -419,15 +435,19 @@ pub struct StepSwitchBuilder {
     max: i32,
     min: i32,
     pos: f32,
+    target: i32,
     value: i32,
     value_last: i32,
+
+    speed_base: f32,
+    speed_inc: f32,
 
     min_spring: bool,
     max_spring: bool,
     inv_turn: bool,
 
     key_anim: Animation,
-    anim_mapping: HashMap<i32, f32>,
+    anim_mapping: PiecewiseLinearFunction,
 
     key_plus: KeyEvent,
     key_minus: KeyEvent,
@@ -471,11 +491,11 @@ impl StepSwitchBuilder {
     pub fn init(mut self, value: i32) -> Self {
         self.value = value;
         self.value_last = value;
-        let pos = match self.anim_mapping.get(&self.value) {
-            Some(s) => *s,
-            None => self.value as f32,
-        };
-        self.key_anim.set(pos);
+        self.target = value;
+        self.pos = value as f32;
+        self.key_anim
+            .set(map_anim_pos(&self.anim_mapping, self.pos));
+
         self
     }
 
@@ -550,7 +570,10 @@ impl StepSwitchBuilder {
     ///     .build();
     /// ```
     pub fn mapping(mut self, map: HashMap<i32, f32>) -> Self {
-        self.anim_mapping = map;
+        self.anim_mapping = map
+            .into_iter()
+            .map(|(position, anim)| (position as f32, anim))
+            .collect();
         self
     }
 
@@ -587,6 +610,32 @@ impl StepSwitchBuilder {
         self
     }
 
+    /// Configures the movement speed of the switch (units: steps per second).
+    ///
+    /// While moving, the speed starts at `speed_base` and increases by
+    /// `speed_inc` per second (acceleration). As soon as the target is
+    /// reached the speed is reset to `speed_base`.
+    ///
+    /// The defaults are very high (`100_000.0`), which makes the switch jump
+    /// to its target within a single frame (instant movement). Small values
+    /// result in a continuous, visible movement of the animation.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// // Like the Dora brake lever: starts at 15 steps/s, accelerates by 50 steps/s²
+    /// let switch = StepSwitch::builder("brake_lever", None)
+    ///     .min(0)
+    ///     .max(8)
+    ///     .set_speed(15.0, 50.0)
+    ///     .build();
+    /// ```
+    pub fn set_speed(mut self, speed_base: f32, speed_inc: f32) -> Self {
+        self.speed_base = speed_base;
+        self.speed_inc = speed_inc;
+        self
+    }
+
     /// Builds the final [`StepSwitch`] instance.
     ///
     /// # Returns
@@ -598,7 +647,11 @@ impl StepSwitchBuilder {
             max: self.max,
             min: self.min,
             pos: self.pos,
+            target: self.target,
             value: self.value,
+            speed: self.speed_base,
+            speed_base: self.speed_base,
+            speed_inc: self.speed_inc,
             value_last: self.value_last,
             min_spring: self.min_spring,
             max_spring: self.max_spring,
@@ -645,16 +698,25 @@ pub struct StepSwitch {
     pub max: i32,
     /// The minimum allowed position
     pub min: i32,
+    /// Current (continuous) position in value space, `min as f32..=max as f32`
     pos: f32,
+    /// Position the switch is moving to
+    target: i32,
+    /// Current discrete position (derived from `pos`)
     value: i32,
     value_last: i32,
+
+    /// Current speed (steps/s), grows while moving
+    speed: f32,
+    speed_base: f32,
+    speed_inc: f32,
 
     min_spring: bool,
     max_spring: bool,
     inv_turn: bool,
 
     key_anim: Animation,
-    anim_mapping: HashMap<i32, f32>,
+    anim_mapping: PiecewiseLinearFunction,
 
     /// Key event for incrementing position
     pub key_plus: KeyEvent,
@@ -701,13 +763,16 @@ impl StepSwitch {
             max: 1,
             min: -1,
             pos: 0.0,
+            target: 0,
             value: 0,
             value_last: 0,
+            speed_base: 100_000.0,
+            speed_inc: 100_000.0,
             min_spring: false,
             max_spring: false,
             inv_turn: false,
             key_anim: Animation::new(Some(&animation_name.into())),
-            anim_mapping: HashMap::new(),
+            anim_mapping: PiecewiseLinearFunction::empty(),
             key_plus: KeyEvent::new(None, None),
             key_minus: KeyEvent::new(None, None),
             events: HashMap::new(),
@@ -729,16 +794,21 @@ impl StepSwitch {
     /// This method will silently ignore positions outside the valid range.
     pub fn init(&mut self, new_value: i32) {
         if (self.min..=self.max).contains(&new_value) {
-            self.value = new_value;
-            self.pos = new_value as f32;
-
-            let pos = match self.anim_mapping.get(&self.value) {
-                Some(s) => *s,
-                None => self.value as f32,
-            };
-
+            self.teleport(new_value);
             self.update();
         }
+
+        //if (self.min..=self.max).contains(&new_value) {
+        //    self.value = new_value;
+        //    self.pos = new_value as f32;
+
+        //    let pos = match self.anim_mapping.get(&self.value) {
+        //        Some(s) => *s,
+        //        None => self.value as f32,
+        //    };
+
+        //    self.update();
+        //}
     }
 
     /// Sets the switch to a specific position with sound feedback.
@@ -754,9 +824,17 @@ impl StepSwitch {
     pub fn set(&mut self, new_value: i32) {
         if (self.min..=self.max).contains(&new_value) && self.value != new_value {
             self.play_sound(true);
-            self.value = new_value;
+            self.teleport(new_value);
             self.update();
         }
+    }
+
+    /// Places the switch at `new_value` without any movement.
+    fn teleport(&mut self, new_value: i32) {
+        self.value = new_value;
+        self.target = new_value;
+        self.pos = new_value as f32;
+        self.speed = self.speed_base;
     }
 
     /// Returns the new position if the switch just changed.
@@ -808,21 +886,80 @@ impl StepSwitch {
         }
     }
 
+    /// Maps the continuous position (value space) to an animation position.
+    fn anim_pos(&self) -> f32 {
+        map_anim_pos(&self.anim_mapping, self.pos)
+    }
+
     /// Internal method to update animation and handle special behaviors.
     fn update(&mut self) {
-        if self.inv_turn {
-            if self.value > (self.max - 1) {
-                self.value = self.min;
-            }
-            if self.value < (self.min + 1) {
-                self.value = self.max - 1;
-            }
+        //if self.inv_turn {
+        //    if self.value > (self.max - 1) {
+        //        self.value = self.min;
+        //    }
+        //    if self.value < (self.min + 1) {
+        //        self.value = self.max - 1;
+        //    }
+        //}
+        //self.pos = match self.anim_mapping.get(&self.value) {
+        //    Some(s) => *s,
+        //    None => self.value as f32,
+        //};
+        //self.key_anim.set(self.pos);
+
+        self.key_anim.set(self.anim_pos());
+    }
+
+    /// Applies the wrap-around behaviour to the target.
+    ///
+    /// Returns `true` if the target was changed. A wrap is not travelled
+    /// through but executed immediately.
+    fn wrap_target(&mut self) -> bool {
+        if !self.inv_turn {
+            return false;
         }
-        self.pos = match self.anim_mapping.get(&self.value) {
-            Some(s) => *s,
-            None => self.value as f32,
-        };
-        self.key_anim.set(self.pos);
+        let old = self.target;
+        if self.target > (self.max - 1) {
+            self.target = self.min;
+        }
+        if self.target < (self.min + 1) {
+            self.target = self.max - 1;
+        }
+        if old != self.target {
+            self.pos = self.target as f32;
+            self.speed = self.speed_base;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Moves `pos` towards `target` (same acceleration model as the
+    /// `TDoraBremsHebel`) and derives `value` from it.
+    ///
+    /// With very high speeds the target is reached within a single frame,
+    /// which results in an instant movement.
+    fn advance(&mut self) {
+        let target_pos = self.target as f32;
+
+        if self.pos < target_pos {
+            self.speed += self.speed_inc * delta();
+            self.pos = (self.pos + self.speed * delta()).min(target_pos);
+        } else if self.pos > target_pos {
+            self.speed += self.speed_inc * delta();
+            self.pos = (self.pos - self.speed * delta()).max(target_pos);
+        }
+
+        if self.pos == target_pos {
+            self.speed = self.speed_base;
+        }
+
+        let value_last = self.value;
+        self.value = (self.pos.floor() as i32).clamp(self.min, self.max);
+
+        if value_last != self.value {
+            self.play_sound(self.value > value_last);
+        }
     }
 
     /// Updates the switch state based on key events.
@@ -837,30 +974,47 @@ impl StepSwitch {
     /// is handled on key release events.
     pub fn tick(&mut self) {
         let mut plus_minus = false;
-
         let mut has_update = false;
+        let mut play_sound = false;
 
         for (key, value) in &self.events {
             let mut ev = KeyEvent::new(Some(key), self.cab_side);
             if ev.is_just_pressed() {
                 match value {
                     SwitchEventAction::Plus => {
-                        if self.value < self.max {
-                            self.value += 1;
-                            plus_minus = true;
+                        if self.target < self.max {
+                            self.target += 1;
+                            //plus_minus = true;
                             has_update = true;
                         }
                     }
                     SwitchEventAction::Minus => {
-                        if self.value > self.min {
-                            self.value -= 1;
+                        if self.target > self.min {
+                            self.target -= 1;
                             has_update = true;
                         }
                     }
                     SwitchEventAction::Set(new_value) => {
-                        if (self.min..=self.max).contains(new_value) && self.value != *new_value {
+                        if (self.min..=self.max).contains(new_value)
+                            && (self.target != *new_value || self.pos != *new_value as f32)
+                        {
+                            let value_last = self.value;
+                            // Fields are set directly: `self.events` is borrowed by
+                            // the loop, so no `&mut self` method may be called here.
                             self.value = *new_value;
-                            plus_minus = true;
+                            self.target = *new_value;
+                            self.pos = *new_value as f32;
+                            self.speed = self.speed_base;
+                            plus_minus = self.value > value_last;
+                            has_update = true;
+                            play_sound = true;
+                        }
+                    }
+                    SwitchEventAction::Target(new_target) => {
+                        if (self.min..=self.max).contains(new_target) && self.target != *new_target
+                        {
+                            //plus_minus = *new_target > self.target;
+                            self.target = *new_target;
                             has_update = true;
                         }
                     }
@@ -869,25 +1023,37 @@ impl StepSwitch {
             if ev.is_just_released() {
                 match value {
                     SwitchEventAction::Plus => {
-                        if self.max_spring && self.value == self.max {
-                            self.value -= 1;
+                        if self.max_spring && self.target == self.max {
+                            self.target -= 1;
                             has_update = true;
                         }
                     }
                     SwitchEventAction::Minus => {
-                        if self.min_spring && self.value == self.min {
-                            self.value += 1;
-                            plus_minus = true;
+                        if self.min_spring && self.target == self.min {
+                            self.target += 1;
+                            //plus_minus = true;
                             has_update = true;
                         }
                     }
                     SwitchEventAction::Set(_) => {}
+                    SwitchEventAction::Target(_) => {}
                 }
             }
         }
 
         if has_update {
+            //    self.play_sound(plus_minus);
+            self.wrap_target();
+        }
+
+        if play_sound {
             self.play_sound(plus_minus);
+        }
+
+        let pos_before = self.pos;
+        self.advance();
+
+        if has_update || self.pos != pos_before {
             self.update();
         }
 
@@ -940,31 +1106,6 @@ impl StepSwitch {
                 self.snd_default_minus.start();
             }
         }
-
-        //match self.snd_alt.get_mut(&(self.value, dir)) {
-        //    Some(snd) => match snd.1 {
-        //        Some(dir) => match (dir, is_plus) {
-        //            (SwitchSoundDirection::Plus, true) | (SwitchSoundDirection::Minus, false) => {
-        //                snd.0.start()
-        //            }
-        //            _ => {
-        //                if is_plus {
-        //                    self.snd_default_plus.start();
-        //                } else {
-        //                    self.snd_default_minus.start();
-        //                }
-        //            }
-        //        },
-        //        None => snd.0.start(),
-        //    },
-        //    None => {
-        //        if is_plus {
-        //            self.snd_default_plus.start();
-        //        } else {
-        //            self.snd_default_minus.start();
-        //        }
-        //    }
-        //}
     }
 
     /// Returns the current switch position, respecting the allowed state.

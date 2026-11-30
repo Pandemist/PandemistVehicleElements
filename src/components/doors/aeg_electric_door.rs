@@ -830,7 +830,7 @@ impl AegElectricDoor {
             }
 
             if self.state == DoorState::Closing {
-                if self.pos > 0.99 && self.speed >= 0.0 {
+                if self.pos > 0.99 && self.speed <= 0.0 {
                     if self.is_series_1 {
                         self.snd_close_start.start();
                     } else {

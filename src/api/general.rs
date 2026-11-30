@@ -211,6 +211,6 @@ pub fn mouse_move() -> Vec2 {
 ///
 /// This function corresponds to the Lotus Script variable "Signalstate".
 #[must_use]
-pub fn signalstate() -> u32 {
-    get_var::<u32>("Signalstate")
+pub fn signalstate() -> u64 {
+    get_var::<u64>("Signalstate")
 }

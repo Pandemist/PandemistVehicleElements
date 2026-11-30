@@ -367,25 +367,29 @@ impl LowVoltageLevel {
         // Handle battery main switch with delay for turn on/off operations
         match battery_target {
             SwitchingTarget::TurnOn(delay) => {
-                if self.battery_switching_timer.idle() {
-                    self.battery_switching_timer.start(delay);
-                }
-                self.battery_switching_timer.tick();
-                if self.battery_switching_timer.finished() {
-                    self.battery_switching_timer.reset();
-                    self.battery_mainswitch = true;
-                    self.snd_battery_on.start();
+                if !self.battery_mainswitch {
+                    if self.battery_switching_timer.idle() {
+                        self.battery_switching_timer.start(delay);
+                    }
+                    self.battery_switching_timer.tick();
+                    if self.battery_switching_timer.finished() {
+                        self.battery_switching_timer.reset();
+                        self.battery_mainswitch = true;
+                        self.snd_battery_on.start();
+                    }
                 }
             }
             SwitchingTarget::TurnOff(delay) => {
-                if self.battery_switching_timer.idle() {
-                    self.battery_switching_timer.start(delay);
-                }
-                self.battery_switching_timer.tick();
-                if self.battery_switching_timer.finished() {
-                    self.battery_switching_timer.reset();
-                    self.battery_mainswitch = false;
-                    self.snd_battery_off.start();
+                if self.battery_mainswitch {
+                    if self.battery_switching_timer.idle() {
+                        self.battery_switching_timer.start(delay);
+                    }
+                    self.battery_switching_timer.tick();
+                    if self.battery_switching_timer.finished() {
+                        self.battery_switching_timer.reset();
+                        self.battery_mainswitch = false;
+                        self.snd_battery_off.start();
+                    }
                 }
             }
             SwitchingTarget::Neutral => {
